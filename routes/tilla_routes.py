@@ -105,7 +105,7 @@ def setup_tilla_routes() -> APIRouter:
     @router.get("/tilla", response_class=HTMLResponse)
     async def tilla_runs_dashboard(request: Request) -> HTMLResponse:
         owner = effective_user(request)
-        if owner in (None, "", "anonymous") and os.getenv("AUTH_ENABLED", "true").lower() == "true":
+        if owner in (None, "", "anonymous") and os.getenv("AUTH_ENABLED", "true").lower() != "false":
             raise HTTPException(status_code=401, detail="Not authenticated")
         try:
             client = tilla_client.TillaClient.from_env()
@@ -117,7 +117,7 @@ def setup_tilla_routes() -> APIRouter:
     @router.get("/tilla/runs/{run_id}", response_class=HTMLResponse)
     async def tilla_run_log_tail(request: Request, run_id: str) -> HTMLResponse:
         owner = effective_user(request)
-        if owner in (None, "", "anonymous") and os.getenv("AUTH_ENABLED", "true").lower() == "true":
+        if owner in (None, "", "anonymous") and os.getenv("AUTH_ENABLED", "true").lower() != "false":
             raise HTTPException(status_code=401, detail="Not authenticated")
         try:
             client = tilla_client.TillaClient.from_env()
