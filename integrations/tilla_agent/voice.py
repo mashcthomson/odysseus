@@ -7,9 +7,15 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
+from integrations.tilla_agent import speaker_gate
 from integrations.tilla_agent.client import run_tilla_command
 
 logger = logging.getLogger(__name__)
+
+NOT_RECOGNIZED_RESPONSE = (
+    "Voice not recognized — Tilla only responds to its enrolled owner. "
+    "Re-enroll with: python -m tilla voice enroll"
+)
 
 
 class SpeechToText(Protocol):
@@ -62,6 +68,7 @@ def run_tilla_voice_command(
     stt_service: SpeechToText | None = None,
     tts_service: TextToSpeech | None = None,
     command_runner: Callable[[str], str] = run_tilla_command,
+    speaker_verifier: Callable[[bytes], speaker_gate.GateDecision] = speaker_gate.verify_speaker,
 ) -> TillaVoiceResult | None:
     """Transcribe audio, route spoken Tilla commands, and synthesize the reply.
 
@@ -84,6 +91,15 @@ def run_tilla_voice_command(
     task = parse_spoken_tilla_command(transcript)
     if task is None:
         return None
+
+    decision = speaker_verifier(audio_bytes)
+    if decision.verdict == "rejected":
+        response = NOT_RECOGNIZED_RESPONSE
+        return TillaVoiceResult(
+            transcript=transcript,
+            response=response,
+            spoken_audio=_synthesize_response(response, tts_service=tts_service),
+        )
 
     response = command_runner(task)
     spoken_audio = _synthesize_response(response, tts_service=tts_service)

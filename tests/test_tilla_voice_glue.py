@@ -9,6 +9,12 @@ from integrations.tilla_agent import voice as tilla_voice
 from src.chat_handler import ChatHandler
 
 
+@pytest.fixture(autouse=True)
+def isolated_tilla_home(tmp_path, monkeypatch):
+    """Keep the speaker gate disabled here even after real enrollment exists."""
+    monkeypatch.setenv("TILLA_HOME", str(tmp_path / "tilla-home"))
+
+
 class FakeSTT:
     def __init__(self, transcript: str = "", available: bool = True):
         self.available = available
