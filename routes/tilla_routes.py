@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 from html import escape
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from integrations.tilla_agent import client as tilla_client
+from src.auth_helpers import effective_user
 
 
 def _text(value: Any, default: str = "") -> str:
@@ -100,17 +103,25 @@ def setup_tilla_routes() -> APIRouter:
     router = APIRouter(tags=["tilla"])
 
     @router.get("/tilla", response_class=HTMLResponse)
-    async def tilla_runs_dashboard() -> HTMLResponse:
+    async def tilla_runs_dashboard(request: Request) -> HTMLResponse:
+        owner = effective_user(request)
+        if owner in (None, "", "anonymous") and os.getenv("AUTH_ENABLED", "true").lower() == "true":
+            raise HTTPException(status_code=401, detail="Not authenticated")
         try:
-            runs = tilla_client.TillaClient.from_env().list_runs()
+            client = tilla_client.TillaClient.from_env()
+            runs = await asyncio.to_thread(client.list_runs)
         except tilla_client.TillaClientError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         return HTMLResponse(_render_runs_page(runs))
 
     @router.get("/tilla/runs/{run_id}", response_class=HTMLResponse)
-    async def tilla_run_log_tail(run_id: str) -> HTMLResponse:
+    async def tilla_run_log_tail(request: Request, run_id: str) -> HTMLResponse:
+        owner = effective_user(request)
+        if owner in (None, "", "anonymous") and os.getenv("AUTH_ENABLED", "true").lower() == "true":
+            raise HTTPException(status_code=401, detail="Not authenticated")
         try:
-            run = tilla_client.TillaClient.from_env().get_run(run_id)
+            client = tilla_client.TillaClient.from_env()
+            run = await asyncio.to_thread(client.get_run, run_id)
         except tilla_client.TillaClientError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         return HTMLResponse(_render_log_page(run, run_id))

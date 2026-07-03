@@ -1,10 +1,23 @@
 from __future__ import annotations
 
+from fastapi import Request
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from integrations.tilla_agent import client as tilla_client
 from routes.tilla_routes import setup_tilla_routes
+
+
+def _authed_app() -> FastAPI:
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _set_user(request: Request, call_next):
+        request.state.current_user = "alice"
+        return await call_next(request)
+
+    app.include_router(setup_tilla_routes())
+    return app
 
 
 def test_tilla_runs_dashboard_lists_recent_runs(monkeypatch):
@@ -29,9 +42,7 @@ def test_tilla_runs_dashboard_lists_recent_runs(monkeypatch):
 
     monkeypatch.setattr(tilla_client.TillaClient, "from_env", lambda: FakeTillaClient())
 
-    app = FastAPI()
-    app.include_router(setup_tilla_routes())
-    response = TestClient(app).get("/tilla")
+    response = TestClient(_authed_app()).get("/tilla")
 
     assert response.status_code == 200
     assert "Tilla Runs" in response.text
@@ -56,11 +67,26 @@ def test_tilla_run_log_tail_uses_run_detail(monkeypatch):
 
     monkeypatch.setattr(tilla_client.TillaClient, "from_env", lambda: FakeTillaClient())
 
-    app = FastAPI()
-    app.include_router(setup_tilla_routes())
-    response = TestClient(app).get("/tilla/runs/run-1")
+    response = TestClient(_authed_app()).get("/tilla/runs/run-1")
 
     assert response.status_code == 200
     assert "Tilla Run run-1" in response.text
     assert "line one" in response.text
     assert "line &lt;two&gt;" in response.text
+
+
+def test_tilla_dashboard_rejects_unauthenticated_when_auth_enabled(monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+
+    class FakeTillaClient:
+        def list_runs(self):
+            return []
+
+    monkeypatch.setattr(tilla_client.TillaClient, "from_env", lambda: FakeTillaClient())
+
+    app = FastAPI()
+    app.include_router(setup_tilla_routes())
+    response = TestClient(app).get("/tilla")
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Not authenticated"
