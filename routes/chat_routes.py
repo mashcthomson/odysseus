@@ -8,7 +8,7 @@ import logging
 from datetime import datetime
 from typing import Dict, Any, AsyncGenerator, List, Optional
 
-from fastapi import APIRouter, Request, HTTPException, Form, Query
+from fastapi import APIRouter, Request, HTTPException, Form, Query, UploadFile, File
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
@@ -42,6 +42,7 @@ from routes.chat_helpers import (
 )
 from src.action_intents import classify_tool_intent as _classify_tool_intent
 from src.tool_policy import build_effective_tool_policy
+from src.upload_limits import STT_MAX_AUDIO_BYTES, read_upload_limited
 
 logger = logging.getLogger(__name__)
 
@@ -454,6 +455,28 @@ def setup_chat_routes(
         )
 
         return {"response": reply}
+
+    @router.post("/api/tilla/voice")
+    async def tilla_voice_endpoint(
+        request: Request,
+        session: str = Form(...),
+        file: UploadFile = File(...),
+    ) -> Dict[str, Any]:
+        """Route spoken `tilla ...` tasks through the Tilla chat command path."""
+        _verify_session_owner(request, session)
+        try:
+            sess = session_manager.get_session(session)
+        except KeyError:
+            raise HTTPException(404, f"Session '{session}' not found")
+
+        audio_bytes = await read_upload_limited(file, STT_MAX_AUDIO_BYTES, "Audio file")
+        if not audio_bytes:
+            raise HTTPException(status_code=400, detail="Empty audio file")
+
+        result = await chat_handler.handle_tilla_voice_command(sess, audio_bytes)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Tilla voice is not available")
+        return result
 
     # ------------------------------------------------------------------ #
     # POST /api/chat_stream

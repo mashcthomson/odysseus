@@ -9,6 +9,12 @@ from integrations.tilla_agent.client import (
     parse_tilla_command,
     run_tilla_command,
 )
+from integrations.tilla_agent.voice import (
+    TillaVoiceResult,
+    parse_spoken_tilla_command,
+    run_tilla_voice_command,
+    tilla_voice_available,
+)
 
 __all__ = [
     "TillaClient",
@@ -17,5 +23,9 @@ __all__ = [
     "TillaRunTimeout",
     "format_run_reply",
     "parse_tilla_command",
+    "parse_spoken_tilla_command",
     "run_tilla_command",
+    "run_tilla_voice_command",
+    "tilla_voice_available",
+    "TillaVoiceResult",
 ]

@@ -2,6 +2,7 @@
 """Handler for chat endpoint operations."""
 import os
 import asyncio
+import base64
 import logging
 from typing import Dict, List, Optional, Any
 
@@ -12,6 +13,8 @@ from integrations.tilla_agent import (
     TillaConfigurationError,
     parse_tilla_command,
     run_tilla_command,
+    run_tilla_voice_command,
+    tilla_voice_available,
 )
 from src.constants import (
     MAX_CONTEXT_MESSAGES,
@@ -345,3 +348,42 @@ class ChatHandler:
         update_session_last_accessed(session.id)
         self.session_manager.save_sessions()
         return response
+
+    async def handle_tilla_voice_command(
+        self,
+        session,
+        audio_bytes: bytes,
+    ) -> Optional[dict[str, Any]]:
+        """Process spoken `tilla ...` commands when voice services are available."""
+        if not tilla_voice_available():
+            return None
+
+        try:
+            result = await asyncio.to_thread(run_tilla_voice_command, audio_bytes)
+        except TillaConfigurationError as exc:
+            result = None
+            response = f"Tilla is not configured: {exc}"
+        except TillaClientError as exc:
+            result = None
+            response = f"Tilla request failed: {exc}"
+        else:
+            if result is None:
+                return None
+            response = result.response
+
+        transcript = result.transcript if result is not None else "tilla"
+        session.add_message(ChatMessage("user", transcript))
+        session.add_message(ChatMessage("assistant", response))
+
+        from src.database import update_session_last_accessed
+
+        update_session_last_accessed(session.id)
+        self.session_manager.save_sessions()
+        audio = None
+        if result is not None and result.spoken_audio is not None:
+            audio = base64.b64encode(result.spoken_audio).decode("utf-8")
+        return {
+            "response": response,
+            "transcript": transcript,
+            "audio": audio,
+        }

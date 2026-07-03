@@ -1,0 +1,125 @@
+"""Voice glue for routing spoken Tilla tasks through the chat command path."""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from typing import Callable, Protocol
+
+from integrations.tilla_agent.client import run_tilla_command
+
+logger = logging.getLogger(__name__)
+
+
+class SpeechToText(Protocol):
+    available: bool
+
+    def transcribe(self, audio_bytes: bytes) -> str | None: ...
+
+
+class TextToSpeech(Protocol):
+    available: bool
+
+    def synthesize(self, text: str, use_cache: bool = True) -> bytes | None: ...
+
+
+@dataclass(frozen=True)
+class TillaVoiceResult:
+    transcript: str
+    response: str
+    spoken_audio: bytes | None
+
+
+def parse_spoken_tilla_command(transcript: str) -> str | None:
+    """Return task text for spoken `tilla ...` commands."""
+    text = re.sub(r"\s+", " ", (transcript or "").strip())
+    text = re.sub(r"^/tilla\b", "tilla", text, flags=re.IGNORECASE)
+    match = re.match(r"^tilla[\s,:-]+(.+)$", text, flags=re.IGNORECASE)
+    if not match:
+        return None
+    return match.group(1).strip()
+
+
+def tilla_voice_available(
+    *,
+    stt_service: SpeechToText | None = None,
+    tts_service: TextToSpeech | None = None,
+) -> bool:
+    """Detect whether server-side voice handling can be shown safely."""
+    try:
+        stt = stt_service or _default_stt_service()
+        tts = tts_service or _default_tts_service()
+        return bool(getattr(stt, "available", False) and getattr(tts, "available", False))
+    except Exception as exc:
+        logger.debug("Tilla voice unavailable: %s", exc)
+        return False
+
+
+def run_tilla_voice_command(
+    audio_bytes: bytes,
+    *,
+    stt_service: SpeechToText | None = None,
+    tts_service: TextToSpeech | None = None,
+    command_runner: Callable[[str], str] = run_tilla_command,
+) -> TillaVoiceResult | None:
+    """Transcribe audio, route spoken Tilla commands, and synthesize the reply.
+
+    Returns None when voice dependencies are absent, transcription fails, or the
+    transcript is not a Tilla command. Callers can hide the feature in those
+    cases without surfacing an error to the user.
+    """
+    if not audio_bytes:
+        return None
+
+    try:
+        stt = stt_service or _default_stt_service()
+    except Exception as exc:
+        logger.debug("Tilla STT unavailable: %s", exc)
+        return None
+    if not getattr(stt, "available", False):
+        return None
+
+    transcript = (stt.transcribe(audio_bytes) or "").strip()
+    task = parse_spoken_tilla_command(transcript)
+    if task is None:
+        return None
+
+    response = command_runner(task)
+    spoken_audio = _synthesize_response(response, tts_service=tts_service)
+    return TillaVoiceResult(
+        transcript=transcript,
+        response=response,
+        spoken_audio=spoken_audio,
+    )
+
+
+def _synthesize_response(
+    response: str,
+    *,
+    tts_service: TextToSpeech | None = None,
+) -> bytes | None:
+    try:
+        tts = tts_service or _default_tts_service()
+    except Exception as exc:
+        logger.debug("Tilla TTS unavailable: %s", exc)
+        return None
+    if not getattr(tts, "available", False):
+        return None
+    try:
+        return tts.synthesize(response)
+    except Exception as exc:
+        logger.debug("Tilla TTS synthesis failed: %s", exc)
+        return None
+
+
+def _default_stt_service() -> SpeechToText:
+    from services.stt.stt_service import get_stt_service
+
+    return get_stt_service()
+
+
+def _default_tts_service() -> TextToSpeech:
+    from services.tts.tts_service import get_tts_service
+
+    return get_tts_service()
