@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
-from integrations.tilla_agent import speaker_gate
+from integrations.tilla_agent import segment_filter, speaker_gate
 from integrations.tilla_agent.client import run_tilla_command
 
 logger = logging.getLogger(__name__)
@@ -69,6 +69,7 @@ def run_tilla_voice_command(
     tts_service: TextToSpeech | None = None,
     command_runner: Callable[[str], str] = run_tilla_command,
     speaker_verifier: Callable[[bytes], speaker_gate.GateDecision] = speaker_gate.verify_speaker,
+    segment_filter_fn: Callable[[bytes], segment_filter.FilterResult] | None = None,
 ) -> TillaVoiceResult | None:
     """Transcribe audio, route spoken Tilla commands, and synthesize the reply.
 
@@ -78,6 +79,8 @@ def run_tilla_voice_command(
     """
     if not audio_bytes:
         return None
+    if segment_filter_fn is None:
+        segment_filter_fn = _default_segment_filter
 
     try:
         stt = stt_service or _default_stt_service()
@@ -87,19 +90,44 @@ def run_tilla_voice_command(
     if not getattr(stt, "available", False):
         return None
 
-    transcript = (stt.transcribe(audio_bytes) or "").strip()
+    # V3: in bunched/noisy rooms, keep only the enrolled owner's voiced
+    # segments before STT. Falls back to the raw audio + whole-utterance
+    # gate when filtering can't run (no profile / no embedder / decode fail).
+    stt_audio = audio_bytes
+    speaker_already_verified = False
+    filtered = segment_filter_fn(audio_bytes)
+    if filtered.kept_wav is not None:
+        stt_audio = filtered.kept_wav
+        speaker_already_verified = True
+        if filtered.dropped_count:
+            logger.info(
+                "Tilla segment filter kept %d/%d voiced segments",
+                filtered.kept_count,
+                filtered.kept_count + filtered.dropped_count,
+            )
+    elif filtered.segments and filtered.kept_count == 0:
+        # Voiced speech was found and none of it matched the owner.
+        response = NOT_RECOGNIZED_RESPONSE
+        return TillaVoiceResult(
+            transcript="",
+            response=response,
+            spoken_audio=_synthesize_response(response, tts_service=tts_service),
+        )
+
+    transcript = (stt.transcribe(stt_audio) or "").strip()
     task = parse_spoken_tilla_command(transcript)
     if task is None:
         return None
 
-    decision = speaker_verifier(audio_bytes)
-    if decision.verdict == "rejected":
-        response = NOT_RECOGNIZED_RESPONSE
-        return TillaVoiceResult(
-            transcript=transcript,
-            response=response,
-            spoken_audio=_synthesize_response(response, tts_service=tts_service),
-        )
+    if not speaker_already_verified:
+        decision = speaker_verifier(audio_bytes)
+        if decision.verdict == "rejected":
+            response = NOT_RECOGNIZED_RESPONSE
+            return TillaVoiceResult(
+                transcript=transcript,
+                response=response,
+                spoken_audio=_synthesize_response(response, tts_service=tts_service),
+            )
 
     response = command_runner(task)
     spoken_audio = _synthesize_response(response, tts_service=tts_service)
@@ -127,6 +155,13 @@ def _synthesize_response(
     except Exception as exc:
         logger.debug("Tilla TTS synthesis failed: %s", exc)
         return None
+
+
+def _default_segment_filter(audio_bytes: bytes) -> segment_filter.FilterResult:
+    return segment_filter.filter_to_owner(
+        audio_bytes,
+        embed_segment_fn=speaker_gate.default_segment_embedder(),
+    )
 
 
 def _default_stt_service() -> SpeechToText:

@@ -89,26 +89,47 @@ def _decode_to_pcm(audio_bytes: bytes) -> tuple[list[float], int]:
     return samples, 16000
 
 
+def _resolve_onnx_model() -> str:
+    model = os.environ.get("TILLA_VOICE_MODEL")
+    if model:
+        return model
+    models_dir = Path(os.environ.get("TILLA_HOME", "~/.tilla")).expanduser() / "voice" / "models"
+    candidates = sorted(models_dir.glob("*.onnx")) if models_dir.is_dir() else []
+    if not candidates:
+        raise RuntimeError("no speaker-embedding ONNX model found for speaker gate")
+    return str(candidates[0])
+
+
+def _sherpa_embed_samples(samples: Sequence[float], rate: int) -> list[float]:
+    """Embed mono float samples via sherpa-onnx."""
+    import sherpa_onnx  # noqa: PLC0415 — optional heavy dep
+
+    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=_resolve_onnx_model())
+    )
+    stream = extractor.create_stream()
+    stream.accept_waveform(sample_rate=rate, waveform=list(samples))
+    stream.input_finished()
+    return list(extractor.compute(stream))
+
+
 def _sherpa_embed(audio_bytes: bytes) -> list[float]:
     """Embed raw uploaded audio via sherpa-onnx (model from TILLA_VOICE_MODEL
     or ~/.tilla/voice/models/*.onnx)."""
-    import sherpa_onnx  # noqa: PLC0415 — optional heavy dep
-
-    model = os.environ.get("TILLA_VOICE_MODEL")
-    if not model:
-        models_dir = Path(os.environ.get("TILLA_HOME", "~/.tilla")).expanduser() / "voice" / "models"
-        candidates = sorted(models_dir.glob("*.onnx")) if models_dir.is_dir() else []
-        if not candidates:
-            raise RuntimeError("no speaker-embedding ONNX model found for speaker gate")
-        model = str(candidates[0])
     samples, rate = _decode_to_pcm(audio_bytes)
-    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
-        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=model)
-    )
-    stream = extractor.create_stream()
-    stream.accept_waveform(sample_rate=rate, waveform=samples)
-    stream.input_finished()
-    return list(extractor.compute(stream))
+    return _sherpa_embed_samples(samples, rate)
+
+
+def default_segment_embedder() -> Optional[Callable[[Sequence[float], int], list[float]]]:
+    """Samples-level embedder for segment filtering, or None when unavailable."""
+    try:
+        import sherpa_onnx  # noqa: F401, PLC0415 — availability probe only
+
+        _resolve_onnx_model()
+    except Exception as exc:
+        logger.debug("segment embedder unavailable: %s", exc)
+        return None
+    return _sherpa_embed_samples
 
 
 def verify_speaker(
