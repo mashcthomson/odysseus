@@ -116,6 +116,16 @@ def test_owner_scope_does_not_call_legacy_unscoped_vector_search(monkeypatch):
     assert rag.calls == []
 
 
+def test_owner_scoped_runtime_error_returns_empty(monkeypatch):
+    class _ExplodingRag:
+        def search(self, query, k=5, owner=None):  # noqa: ARG002
+            raise RuntimeError("boom")
+
+    _install(monkeypatch, rag=_ExplodingRag(), docs=_Docs([]))
+
+    assert qrs.query_rag("secret", owner="alice") == []
+
+
 def test_call_tool_returns_json_result(monkeypatch):
     _install(
         monkeypatch,

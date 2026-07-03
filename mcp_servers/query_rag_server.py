@@ -1,5 +1,7 @@
 """
 Read-only MCP server exposing a single query_rag tool.
+
+On first use, lazy RAG initialization may create a local persist directory.
 """
 
 import asyncio
@@ -143,11 +145,22 @@ def query_rag(query: str, max_results: int = 5, owner: str | None = None) -> lis
         try:
             vector_results = _rag_manager.search(clean_query, k=limit, owner=clean_owner)
         except TypeError:
-            vector_results = [] if clean_owner else _rag_manager.search(clean_query, limit)
+            if clean_owner:
+                vector_results = []
+            else:
+                try:
+                    vector_results = _rag_manager.search(clean_query, limit)
+                except Exception:
+                    vector_results = []
+        except Exception:
+            vector_results = []
         if vector_results:
             return _format_vector_results(vector_results, limit)
 
-    return _keyword_search(clean_query, limit, clean_owner)
+    try:
+        return _keyword_search(clean_query, limit, clean_owner)
+    except Exception:
+        return []
 
 
 @server.list_tools()
