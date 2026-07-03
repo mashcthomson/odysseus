@@ -165,9 +165,9 @@ def _default_segment_filter(audio_bytes: bytes) -> segment_filter.FilterResult:
 
 
 def _default_stt_service() -> SpeechToText:
-    from services.stt.stt_service import get_stt_service
+    from integrations.tilla_agent.stt_config import build_tilla_stt
 
-    return get_stt_service()
+    return build_tilla_stt()
 
 
 def _default_tts_service() -> TextToSpeech:
