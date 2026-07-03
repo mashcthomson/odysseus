@@ -58,6 +58,18 @@ class TillaClient:
             raise TillaClientError("Tilla serve returned no run_id.")
         return run_id
 
+    def list_runs(self) -> list[dict[str, Any]]:
+        response = httpx.get(
+            f"{self.base_url}/runs",
+            headers=self._headers(),
+            timeout=self.timeout,
+        )
+        self._raise_for_response(response)
+        payload = response.json()
+        if not isinstance(payload, list):
+            raise TillaClientError("Tilla serve returned an invalid runs payload.")
+        return [run for run in payload if isinstance(run, dict)]
+
     def get_run(self, run_id: str) -> dict[str, Any]:
         response = httpx.get(
             f"{self.base_url}/runs/{run_id}",

@@ -782,6 +782,10 @@ app.include_router(setup_claude_routes())
 from routes.vault_routes import setup_vault_routes
 app.include_router(setup_vault_routes())
 
+# Tilla integration dashboard
+from routes.tilla_routes import setup_tilla_routes
+app.include_router(setup_tilla_routes())
+
 # Contacts (CardDAV)
 from routes.contacts_routes import setup_contacts_routes
 app.include_router(setup_contacts_routes())
