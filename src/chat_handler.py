@@ -7,6 +7,12 @@ from typing import Dict, List, Optional, Any
 
 from fastapi import HTTPException
 
+from integrations.tilla_agent import (
+    TillaClientError,
+    TillaConfigurationError,
+    parse_tilla_command,
+    run_tilla_command,
+)
 from src.constants import (
     MAX_CONTEXT_MESSAGES,
     DEFAULT_TEMPERATURE,
@@ -317,3 +323,25 @@ class ChatHandler:
             self.session_manager.save_sessions()
             return f"Saved to memory: {memory_text}"
         return None
+
+    async def handle_tilla_command(self, session, message: str) -> Optional[str]:
+        """Process `/tilla <task>` chat commands without invoking the LLM."""
+        task = parse_tilla_command(message)
+        if task is None:
+            return None
+
+        try:
+            response = await asyncio.to_thread(run_tilla_command, task)
+        except TillaConfigurationError as exc:
+            response = f"Tilla is not configured: {exc}"
+        except TillaClientError as exc:
+            response = f"Tilla request failed: {exc}"
+
+        session.add_message(ChatMessage("user", message))
+        session.add_message(ChatMessage("assistant", response))
+
+        from src.database import update_session_last_accessed
+
+        update_session_last_accessed(session.id)
+        self.session_manager.save_sessions()
+        return response

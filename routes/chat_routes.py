@@ -368,6 +368,10 @@ def setup_chat_routes(
         if _clear_orphaned_session_endpoint(sess, owner=owner):
             raise HTTPException(400, "Selected model endpoint was removed. Pick another model in Settings.")
 
+        tilla_response = await chat_handler.handle_tilla_command(sess, message)
+        if tilla_response:
+            return {"response": tilla_response}
+
         # Empty model + live endpoint = setup race (Issue #587). Repair from
         # the endpoint's cached model list before privilege checks, which
         # otherwise see "" and behave inconsistently with the allowlist.
@@ -607,6 +611,13 @@ def setup_chat_routes(
             owner = effective_user(request)
             if _clear_orphaned_session_endpoint(sess, owner=owner):
                 raise HTTPException(400, "Selected model endpoint was removed. Pick another model in Settings.")
+            tilla_response = await chat_handler.handle_tilla_command(sess, message)
+            if tilla_response:
+                async def _tilla_stream() -> AsyncGenerator[str, None]:
+                    yield f'data: {json.dumps({"delta": tilla_response})}\n\n'
+                    yield "data: [DONE]\n\n"
+
+                return StreamingResponse(_tilla_stream(), media_type="text/event-stream")
             # Issue #587: picker shows a model from the endpoint cache but
             # s.model never made it onto the DB row (first-send race after
             # endpoint setup, or a previous endpoint delete/recreate). Pull
