@@ -212,6 +212,7 @@ if AUTH_ENABLED:
         "/api/health",
         "/api/version",
         "/login",
+        "/sw.js",
     }
     AUTH_EXEMPT_PREFIXES = ["/static"]
     # Dynamic paths whose own handler proves identity via a path-embedded
@@ -802,6 +803,21 @@ def _serve_html_with_nonce(request: Request, file_path: str) -> HTMLResponse:
     nonce = getattr(request.state, "csp_nonce", "")
     html = html.replace("{{CSP_NONCE}}", nonce)
     return HTMLResponse(html)
+
+@app.get("/sw.js")
+async def serve_service_worker():
+    # Served from root (not /static/sw.js) so the browser's default scope is
+    # "/" — a service worker registered under /static/ can only ever control
+    # /static/* requests, never the app shell at "/". See registration in
+    # static/index.html (registers "/sw.js" with an explicit {scope: "/"}).
+    sw_path = abs_join(BASE_DIR, "static/sw.js")
+    if not os.path.exists(sw_path):
+        raise HTTPException(404, "sw.js not found")
+    return FileResponse(
+        sw_path,
+        media_type="application/javascript",
+        headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+    )
 
 @app.get("/")
 async def serve_index(request: Request):

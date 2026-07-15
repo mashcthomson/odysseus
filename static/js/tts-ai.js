@@ -3,7 +3,11 @@
 
 class AITTSManager {
     constructor() {
-        this.currentAudio = null;
+        this._currentAudio = null;
+        this._levelAudioCtx = null;
+        this._levelAnalyser = null;
+        this._levelSourceFor = null; // audio element currently wired to the analyser
+        this._levelRAF = null;
         this.isPlaying = false;
         this.available = false;
         this.useBrowserTTS = false;
@@ -26,6 +30,82 @@ class AITTSManager {
 
         // Check if TTS service is available
         this.checkAvailability();
+    }
+
+    // currentAudio is instrumented via getter/setter so every playback path
+    // (play(), the auto-play queue, stop()) emits window-level tts:* events
+    // and drives an amplitude meter without each call site knowing about it.
+    get currentAudio() {
+        return this._currentAudio;
+    }
+
+    set currentAudio(audio) {
+        this._currentAudio = audio;
+        if (!audio) return;
+        const emit = (type, detail) => window.dispatchEvent(new CustomEvent(type, { detail }));
+        audio.addEventListener('play', () => {
+            emit('tts:start', {});
+            this._startLevelMeter(audio);
+        });
+        // Natural end-of-playback fires BOTH 'pause' and 'ended' per spec —
+        // guard so tts:end only emits once per playback.
+        let ended = false;
+        const end = () => {
+            if (ended) return;
+            ended = true;
+            this._stopLevelMeter();
+            emit('tts:end', {});
+        };
+        audio.addEventListener('pause', end);
+        audio.addEventListener('ended', end);
+        audio.addEventListener('play', () => { ended = false; }, { once: false });
+        audio.addEventListener('error', () => {
+            this._stopLevelMeter();
+            emit('tts:error', {});
+        });
+    }
+
+    _startLevelMeter(audio) {
+        try {
+            if (!this._levelAudioCtx) {
+                const Ctx = window.AudioContext || window.webkitAudioContext;
+                this._levelAudioCtx = new Ctx();
+                this._levelAnalyser = this._levelAudioCtx.createAnalyser();
+                this._levelAnalyser.fftSize = 256;
+            }
+            if (this._levelSourceFor !== audio) {
+                const source = this._levelAudioCtx.createMediaElementSource(audio);
+                source.connect(this._levelAnalyser);
+                this._levelAnalyser.connect(this._levelAudioCtx.destination);
+                this._levelSourceFor = audio;
+            }
+            if (this._levelAudioCtx.state === 'suspended') this._levelAudioCtx.resume();
+        } catch (err) {
+            // MediaElementSource can only be created once per element; if this
+            // audio element was already wired (re-play of a cached clip),
+            // that's fine — the existing source stays connected.
+            return;
+        }
+        const data = new Uint8Array(this._levelAnalyser.frequencyBinCount);
+        const tick = () => {
+            this._levelAnalyser.getByteTimeDomainData(data);
+            let sumSquares = 0;
+            for (let i = 0; i < data.length; i++) {
+                const centered = (data[i] - 128) / 128;
+                sumSquares += centered * centered;
+            }
+            const rms = Math.sqrt(sumSquares / data.length);
+            window.dispatchEvent(new CustomEvent('tts:level', { detail: { rms } }));
+            this._levelRAF = requestAnimationFrame(tick);
+        };
+        tick();
+    }
+
+    _stopLevelMeter() {
+        if (this._levelRAF) {
+            cancelAnimationFrame(this._levelRAF);
+            this._levelRAF = null;
+        }
     }
 
     async checkAvailability() {
@@ -204,12 +284,17 @@ class AITTSManager {
             if (voice) utterance.voice = voice;
             utterance.rate = this.playbackSpeed;
 
+            utterance.onstart = () => {
+                window.dispatchEvent(new CustomEvent('tts:start', { detail: {} }));
+            };
             utterance.onend = () => {
                 this.isPlaying = false;
+                window.dispatchEvent(new CustomEvent('tts:end', { detail: {} }));
                 resolve();
             };
             utterance.onerror = (e) => {
                 this.isPlaying = false;
+                window.dispatchEvent(new CustomEvent('tts:error', { detail: {} }));
                 reject(new Error('Browser TTS error: ' + e.error));
             };
 
