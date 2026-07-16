@@ -5,6 +5,7 @@ import types
 
 import pytest
 
+from integrations.tilla_agent import segment_filter, speaker_gate
 from integrations.tilla_agent import voice as tilla_voice
 from src.chat_handler import ChatHandler
 
@@ -75,6 +76,65 @@ def test_voice_glue_dispatches_and_speaks_with_fakes():
         stt_service=FakeSTT("tilla write docs"),
         tts_service=tts,
     )
+
+
+def _kept_segment_filter(audio_bytes: bytes) -> segment_filter.FilterResult:
+    """One short 0.4s segment cleared the per-segment threshold."""
+    return segment_filter.FilterResult(
+        kept_wav=b"kept-wav",
+        segments=[segment_filter.Segment(0.0, 0.4, 0.9, True)],
+        kept_count=1,
+        dropped_count=0,
+    )
+
+
+def test_segment_filter_keep_does_not_bypass_utterance_gate():
+    """Fail closed: a noisy 0.4s segment match must not certify identity.
+
+    The segment filter narrows the audio; the whole-utterance verifier still
+    makes the identity decision. A rejected utterance never runs the command.
+    """
+    verified: list[bytes] = []
+    ran: list[str] = []
+
+    def rejecting_verifier(audio_bytes: bytes) -> speaker_gate.GateDecision:
+        verified.append(audio_bytes)
+        return speaker_gate.GateDecision(verdict="rejected", similarity=0.2)
+
+    result = tilla_voice.run_tilla_voice_command(
+        b"voice",
+        stt_service=FakeSTT("tilla delete everything"),
+        tts_service=FakeTTS(),
+        command_runner=lambda task: ran.append(task) or f"ran {task}",
+        speaker_verifier=rejecting_verifier,
+        segment_filter_fn=_kept_segment_filter,
+    )
+
+    assert verified == [b"kept-wav"]  # gate consulted, on the narrowed audio
+    assert ran == []
+    assert result is not None
+    assert result.response == tilla_voice.NOT_RECOGNIZED_RESPONSE
+
+
+def test_segment_filter_keep_still_runs_command_for_verified_owner():
+    verified: list[bytes] = []
+
+    def accepting_verifier(audio_bytes: bytes) -> speaker_gate.GateDecision:
+        verified.append(audio_bytes)
+        return speaker_gate.GateDecision(verdict="accepted", similarity=0.9)
+
+    result = tilla_voice.run_tilla_voice_command(
+        b"voice",
+        stt_service=FakeSTT("tilla write docs"),
+        tts_service=FakeTTS(),
+        command_runner=lambda task: f"ran {task}",
+        speaker_verifier=accepting_verifier,
+        segment_filter_fn=_kept_segment_filter,
+    )
+
+    assert verified == [b"kept-wav"]
+    assert result is not None
+    assert result.response == "ran write docs"
 
 
 @pytest.mark.asyncio

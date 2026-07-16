@@ -91,14 +91,14 @@ def run_tilla_voice_command(
         return None
 
     # V3: in bunched/noisy rooms, keep only the enrolled owner's voiced
-    # segments before STT. Falls back to the raw audio + whole-utterance
-    # gate when filtering can't run (no profile / no embedder / decode fail).
+    # segments before STT. Falls back to the raw audio when filtering can't
+    # run (no profile / no embedder / decode fail). The filter only narrows
+    # the audio — identity is always decided by the whole-utterance gate
+    # below, never by a short-segment match (fail closed).
     stt_audio = audio_bytes
-    speaker_already_verified = False
     filtered = segment_filter_fn(audio_bytes)
     if filtered.kept_wav is not None:
         stt_audio = filtered.kept_wav
-        speaker_already_verified = True
         if filtered.dropped_count:
             logger.info(
                 "Tilla segment filter kept %d/%d voiced segments",
@@ -119,15 +119,17 @@ def run_tilla_voice_command(
     if task is None:
         return None
 
-    if not speaker_already_verified:
-        decision = speaker_verifier(audio_bytes)
-        if decision.verdict == "rejected":
-            response = NOT_RECOGNIZED_RESPONSE
-            return TillaVoiceResult(
-                transcript=transcript,
-                response=response,
-                spoken_audio=_synthesize_response(response, tts_service=tts_service),
-            )
+    # Whole-utterance identity gate. Per-segment matches over 0.4s chunks are
+    # too noisy to certify the speaker, so verification runs unconditionally
+    # on the audio being acted on (the owner-filtered wav when available).
+    decision = speaker_verifier(stt_audio)
+    if decision.verdict == "rejected":
+        response = NOT_RECOGNIZED_RESPONSE
+        return TillaVoiceResult(
+            transcript=transcript,
+            response=response,
+            spoken_audio=_synthesize_response(response, tts_service=tts_service),
+        )
 
     response = command_runner(task)
     spoken_audio = _synthesize_response(response, tts_service=tts_service)
