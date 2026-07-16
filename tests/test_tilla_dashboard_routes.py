@@ -75,6 +75,27 @@ def test_tilla_run_log_tail_uses_run_detail(monkeypatch):
     assert "line &lt;two&gt;" in response.text
 
 
+def test_tilla_dashboard_returns_503_when_serve_is_down(monkeypatch):
+    """Connection failures from the bridge client must hit the 503 handler."""
+
+    def refuse(url, **kwargs):
+        raise tilla_client.httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(tilla_client.httpx, "get", refuse)
+    monkeypatch.setattr(
+        tilla_client.TillaClient,
+        "from_env",
+        lambda: tilla_client.TillaClient(
+            base_url="http://127.0.0.1:59999", token="x", timeout=0.2
+        ),
+    )
+
+    client = TestClient(_authed_app(), raise_server_exceptions=False)
+
+    assert client.get("/tilla").status_code == 503
+    assert client.get("/tilla/runs/run-1").status_code == 503
+
+
 def test_tilla_dashboard_rejects_unauthenticated_when_auth_enabled(monkeypatch):
     monkeypatch.setenv("AUTH_ENABLED", "true")
 

@@ -78,6 +78,33 @@ def test_client_posts_and_polls_with_bearer_auth(monkeypatch):
     assert "changed files:\n- answer.txt" in reply
 
 
+def test_client_wraps_connection_errors_as_client_error(monkeypatch):
+    """Serve-down must surface as TillaClientError, not raw httpx errors.
+
+    tilla_routes maps TillaClientError to a 503; a bare httpx.ConnectError
+    would escape as an unhandled 500 for the most common bridge state.
+    """
+
+    def refuse(url, **kwargs):
+        raise tilla_client.httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(tilla_client.httpx, "get", refuse)
+    monkeypatch.setattr(tilla_client.httpx, "post", refuse)
+
+    client = tilla_client.TillaClient(
+        base_url="http://127.0.0.1:59999",
+        token="x",
+        timeout=0.2,
+    )
+
+    with pytest.raises(tilla_client.TillaClientError, match="unreachable"):
+        client.list_runs()
+    with pytest.raises(tilla_client.TillaClientError, match="unreachable"):
+        client.post_run("write answer")
+    with pytest.raises(tilla_client.TillaClientError, match="unreachable"):
+        client.get_run("serve-1")
+
+
 @pytest.mark.asyncio
 async def test_chat_handler_tilla_command_records_reply(monkeypatch):
     saved = {"count": 0}

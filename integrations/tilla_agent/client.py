@@ -45,38 +45,21 @@ class TillaClient:
         return cls(base_url=base_url.rstrip("/"), token=token)
 
     def post_run(self, prompt: str) -> str:
-        payload = {"prompt": prompt}
-        response = httpx.post(
-            f"{self.base_url}/runs",
-            headers=self._headers(),
-            json=payload,
-            timeout=self.timeout,
-        )
-        self._raise_for_response(response)
+        response = self._send(httpx.post, f"{self.base_url}/runs", json={"prompt": prompt})
         run_id = response.json().get("run_id")
         if not isinstance(run_id, str) or not run_id:
             raise TillaClientError("Tilla serve returned no run_id.")
         return run_id
 
     def list_runs(self) -> list[dict[str, Any]]:
-        response = httpx.get(
-            f"{self.base_url}/runs",
-            headers=self._headers(),
-            timeout=self.timeout,
-        )
-        self._raise_for_response(response)
+        response = self._send(httpx.get, f"{self.base_url}/runs")
         payload = response.json()
         if not isinstance(payload, list):
             raise TillaClientError("Tilla serve returned an invalid runs payload.")
         return [run for run in payload if isinstance(run, dict)]
 
     def get_run(self, run_id: str) -> dict[str, Any]:
-        response = httpx.get(
-            f"{self.base_url}/runs/{run_id}",
-            headers=self._headers(),
-            timeout=self.timeout,
-        )
-        self._raise_for_response(response)
+        response = self._send(httpx.get, f"{self.base_url}/runs/{run_id}")
         payload = response.json()
         if not isinstance(payload, dict):
             raise TillaClientError("Tilla serve returned an invalid run payload.")
@@ -101,6 +84,22 @@ class TillaClient:
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.token}"}
+
+    def _send(self, request_fn: Any, url: str, **kwargs: Any) -> httpx.Response:
+        """Issue a request, converting every httpx failure to TillaClientError.
+
+        Connection-level errors (serve down, timeout) are httpx.RequestError,
+        raised before any response exists — callers such as the tilla_routes
+        503 handler rely on seeing TillaClientError for those too.
+        """
+        try:
+            response = request_fn(url, headers=self._headers(), timeout=self.timeout, **kwargs)
+        except httpx.RequestError as exc:
+            raise TillaClientError(
+                f"Tilla serve unreachable at {self.base_url}: {exc}"
+            ) from exc
+        self._raise_for_response(response)
+        return response
 
     @staticmethod
     def _raise_for_response(response: httpx.Response) -> None:
